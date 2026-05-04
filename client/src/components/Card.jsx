@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 
 // ── HELPERS SVG inline ───────────────────────────────────────────────────────
 
@@ -69,6 +70,7 @@ RARITY_BORDER.rare.inner = '#7aaad0';
 export default function Card({
   card, onClick,
   selected = false, onBoard = false,
+  horizontal = false,          // carte posée à l'horizontale (rotation 90°)
   canAttack = false, isTarget = false,
   disabled = false,
 }) {
@@ -82,39 +84,86 @@ export default function Card({
     : canAttack  ? '#2ecc71'
     : 'transparent';
 
-  // Dimensions selon contexte
   const W = onBoard ? 86 : 160;
 
-  // Stats
+  // En mode horizontal, la carte fait W de large mais occupe H de large visuellement
+  // On enveloppe dans un conteneur aux dimensions inversées
+  const CARD_H = Math.round(W * 1.4); // ratio ≈ 63×88mm
+
   const physique  = card.currentAttack  ?? card.attack  ?? 0;
   const psychique = card.currentDefense ?? card.defense ?? 0;
   const vitesse   = card.currentHp      ?? card.hp      ?? 0;
   const salaire   = card.cost ?? 0;
 
-  // Compétences (stockées en JSON dans effect_params si effect_key = 'skills')
   let skills = [];
   if (card.skills) {
     try { skills = typeof card.skills === 'string' ? JSON.parse(card.skills) : card.skills; } catch {}
   } else {
-    // Compétences par défaut depuis description pour la démo
     if (card.description) skills = buildDemoSkills(card);
   }
 
+  // ── PRÉVISUALISATION ─────────────────────────────────────────────────────
+  const hoverTimerRef = useRef(null);
+  const cardRef       = useRef(null);
+  const [preview, setPreview] = useState(null); // { x, y } position écran
+
+  function handleMouseEnter(e) {
+    if (isHidden) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    hoverTimerRef.current = setTimeout(() => {
+      // Calculer la position optimale (éviter les bords d'écran)
+      const PREVIEW_W = 320;
+      const PREVIEW_H = 448;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      let x = rect.right + 12;
+      let y = rect.top;
+      if (x + PREVIEW_W > vw - 8) x = rect.left - PREVIEW_W - 12;
+      if (y + PREVIEW_H > vh - 8) y = vh - PREVIEW_H - 8;
+      if (y < 8) y = 8;
+      setPreview({ x, y });
+    }, 1000);
+  }
+
+  function handleMouseLeave() {
+    clearTimeout(hoverTimerRef.current);
+    setPreview(null);
+  }
+
+  useEffect(() => () => clearTimeout(hoverTimerRef.current), []);
+
   return (
-    <div
-      onClick={!disabled ? onClick : undefined}
-      style={{
-        width: W, flexShrink: 0,
-        outline: `2px solid ${outlineColor}`,
-        outlineOffset: 2,
-        borderRadius: 12,
-        cursor: disabled ? 'default' : 'pointer',
-        opacity: disabled ? 0.4 : 1,
-        transform: selected ? 'translateY(-10px)' : 'none',
-        transition: 'transform .15s, outline-color .15s',
-        userSelect: 'none', position: 'relative',
-      }}
-    >
+    <>
+      {/* Conteneur externe : dimensions inversées quand horizontal */}
+      <div
+        style={horizontal ? {
+          width:  CARD_H,   // la hauteur de la carte devient la largeur du conteneur
+          height: W,        // la largeur de la carte devient la hauteur du conteneur
+          position: 'relative', flexShrink: 0,
+        } : { display: 'contents' }}
+      >
+      <div
+        ref={cardRef}
+        onClick={!disabled ? onClick : undefined}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
+        style={{
+          width: W, flexShrink: 0,
+          outline: `2px solid ${outlineColor}`,
+          outlineOffset: 2,
+          borderRadius: 12,
+          cursor: disabled ? 'default' : 'pointer',
+          opacity: disabled ? 0.4 : 1,
+          transform: horizontal
+            ? `rotate(90deg) translateY(-${(CARD_H - W) / 2}px)`
+            : selected ? 'translateY(-10px)' : 'none',
+          transformOrigin: horizontal ? 'top left' : 'center',
+          transition: 'transform .15s, outline-color .15s',
+          userSelect: 'none', position: horizontal ? 'absolute' : 'relative',
+          top: horizontal ? `${(W - CARD_H) / 2 + (CARD_H - W) / 2}px` : 'auto',
+          left: horizontal ? `${(CARD_H - W) / 2}px` : 'auto',
+        }}
+      >
       {/* Cadre extérieur doré/coloré */}
       <div style={{
         background: `linear-gradient(160deg, ${rb.inner}, ${rb.outer}, ${rb.inner})`,
@@ -162,6 +211,179 @@ export default function Card({
           fontSize: 22,
         }}>🔇</div>
       )}
+    </div>
+
+    {/* ── PRÉVISUALISATION TAILLE DOUBLE (portail) ─────────────────── */}
+    {preview && createPortal(
+      <CardPreview card={card} x={preview.x} y={preview.y} />,
+      document.body
+    )}
+    </div>   {/* fin conteneur horizontal */}
+    </>
+  );
+}
+
+// ── PRÉVISUALISATION TAILLE DOUBLE ───────────────────────────────────────────
+// Rendu en position fixe via portail, taille 2× (320px de large)
+function CardPreview({ card, x, y }) {
+  const rb = RARITY_BORDER[card.rarity] || RARITY_BORDER.common;
+
+  const physique  = card.currentAttack  ?? card.attack  ?? 0;
+  const psychique = card.currentDefense ?? card.defense ?? 0;
+  const vitesse   = card.currentHp      ?? card.hp      ?? 0;
+  const salaire   = card.cost ?? 0;
+
+  let skills = [];
+  if (card.skills) {
+    try { skills = typeof card.skills === 'string' ? JSON.parse(card.skills) : card.skills; } catch {}
+  } else if (card.description) {
+    skills = buildDemoSkills(card);
+  }
+
+  return (
+    <div style={{
+      position: 'fixed', left: x, top: y, zIndex: 9999,
+      width: 320,
+      pointerEvents: 'none',   // ne bloque pas les events souris
+      animation: 'ccg-preview-in 0.15s ease-out',
+      filter: 'drop-shadow(0 8px 24px rgba(0,0,0,0.8))',
+      fontFamily: 'Georgia, serif',
+    }}>
+      <style>{`
+        @keyframes ccg-preview-in {
+          from { opacity: 0; transform: scale(0.92); }
+          to   { opacity: 1; transform: scale(1); }
+        }
+      `}</style>
+
+      <div style={{
+        background: `linear-gradient(160deg, ${rb.inner}, ${rb.outer}, ${rb.inner})`,
+        borderRadius: 16, padding: '3px',
+        boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.2)',
+      }}>
+        <div style={{ borderRadius: 14, overflow: 'hidden', background: '#c8b898', display: 'flex', flexDirection: 'column' }}>
+
+          {/* EN-TÊTE */}
+          <div style={{
+            background: 'linear-gradient(180deg,#f0e8d0,#e0d0b0)',
+            borderBottom: '1px solid #b0986a',
+            padding: '8px 12px',
+            display: 'flex', alignItems: 'center', gap: 8,
+          }}>
+            {/* Cercle salaire */}
+            <div style={{
+              width: 40, height: 40, borderRadius: '50%', flexShrink: 0,
+              background: 'radial-gradient(circle at 35% 35%, #f0c840, #b07808)',
+              border: '2px solid #806008',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              fontSize: 20, fontWeight: 700, color: '#fff',
+              textShadow: '0 1px 3px rgba(0,0,0,0.5)',
+            }}>{salaire}</div>
+
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 17, fontWeight: 700, color: '#1a0e00', lineHeight: 1.2 }}>{card.name}</div>
+              <div style={{ fontSize: 11, color: '#5a4020', fontStyle: 'italic' }}>
+                {card.subtype || (card.type === 'creature' ? 'Personne' : card.type === 'spell' ? 'Sort' : 'Artefact')}
+              </div>
+            </div>
+
+            {/* Écus stats */}
+            <div style={{ display: 'flex', gap: 5 }}>
+              <BigShield value={physique}  color="#8b1a1a" />
+              <BigShield value={psychique} color="#1a3a8b" />
+              <BigShield value={vitesse}   color="#1a6b1a" />
+            </div>
+          </div>
+
+          {/* ILLUSTRATION */}
+          <div style={{
+            width: '100%', height: 180, position: 'relative', overflow: 'hidden',
+            background: card.type === 'creature'
+              ? 'linear-gradient(180deg,#2a3a4a,#1a2a3a)'
+              : card.type === 'spell'
+                ? 'linear-gradient(180deg,#2a1a3a,#1a0a2a)'
+                : 'linear-gradient(180deg,#3a2a1a,#2a1a0a)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            fontSize: 80,
+          }}>
+            {card.image_url
+              ? <img src={card.image_url} alt={card.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              : { creature: '⚔️', spell: '✨', artifact: '🛡️' }[card.type] || '?'
+            }
+            <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 32, background: 'linear-gradient(transparent,rgba(0,0,0,0.35))' }} />
+          </div>
+
+          {/* COMPÉTENCES */}
+          {skills.length > 0 ? (
+            <div style={{ background: 'linear-gradient(180deg,#e8d8b8,#d8c8a0)', borderTop: '1px solid #b09870' }}>
+              {skills.map((skill, i) => (
+                <React.Fragment key={i}>
+                  {i > 0 && <div style={{ height: 1, background: 'linear-gradient(90deg,transparent,#b09870,transparent)', margin: '0 12px' }} />}
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '9px 12px' }}>
+                    <div style={{
+                      width: 28, height: 28, borderRadius: '50%', flexShrink: 0, marginTop: 1,
+                      background: 'radial-gradient(circle at 35% 35%, #3a5a9a, #1a3a7a)',
+                      border: '2px solid #0a2a6a',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      fontSize: 14, fontWeight: 700, color: '#fff', fontFamily: 'sans-serif',
+                    }}>{skill.level}</div>
+                    <div style={{ flex: 1, fontSize: 12, color: '#2a1a08', lineHeight: 1.45 }}>
+                      <span style={{ fontWeight: 700 }}>{skill.name}</span>
+                      {skill.desc && <span style={{ fontStyle: 'italic' }}> ({skill.desc})</span>}
+                    </div>
+                    <SwordIcon size={22} opacity={0.2} />
+                  </div>
+                </React.Fragment>
+              ))}
+            </div>
+          ) : card.description ? (
+            <div style={{
+              background: 'linear-gradient(180deg,#e8d8b8,#d8c8a0)',
+              borderTop: '1px solid #b09870',
+              padding: '10px 12px', minHeight: 60,
+              fontSize: 12, color: '#2a1a08', lineHeight: 1.5, fontStyle: 'italic',
+            }}>
+              {card.description}
+            </div>
+          ) : null}
+
+          {/* PIED */}
+          <div style={{
+            background: 'linear-gradient(180deg,#2a2010,#1a1408)',
+            padding: '5px 10px',
+            display: 'flex', alignItems: 'center', gap: 6,
+          }}>
+            <ExtIcon size={16} />
+            <span style={{ fontSize: 10, fontWeight: 700, color: '#c8a040', fontFamily: 'sans-serif', letterSpacing: '0.5px' }}>
+              {card.extension || 'CCG'} | {(card.id || '000').replace('card_', '').padStart(3, '0')}
+            </span>
+            <div style={{ flex: 1 }} />
+            <PenIcon size={12} />
+            <span style={{ fontSize: 9, color: '#a08060', fontFamily: 'sans-serif' }}>{card.artist || 'Artiste inconnu'}</span>
+            <div style={{ flex: 1 }} />
+            <CopyIcon size={12} />
+            <span style={{ fontSize: 9, color: '#a08060', fontFamily: 'sans-serif' }}>crealcs</span>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function BigShield({ value, color }) {
+  return (
+    <div style={{ position: 'relative', width: 32, height: 36, flexShrink: 0 }}>
+      <svg width="32" height="36" viewBox="0 0 22 24" fill="none">
+        <path d="M11 1L2 5v7c0 5 4 9 9 11 5-2 9-6 9-11V5L11 1z" fill={color} stroke="rgba(0,0,0,0.35)" strokeWidth="1"/>
+      </svg>
+      <span style={{
+        position: 'absolute', inset: 0,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        fontSize: 13, fontWeight: 700, color: '#fff',
+        fontFamily: 'sans-serif', paddingTop: 2,
+        textShadow: '0 1px 2px rgba(0,0,0,0.6)',
+      }}>{value}</span>
     </div>
   );
 }
